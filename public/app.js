@@ -280,20 +280,27 @@ async function payByCard() {
   const o = await api('/api/orders', { body: { plan: P.plan.k, method: 'card' } });
   P.order = { ...o, status: 'new' };
   await loadScript('https://widget.cloudpayments.ru/bundles/cloudpayments.js');
-  const widget = new window.cp.CloudPayments({ language: 'ru-RU' });
-  widget.pay('charge', {
-    publicId: cfg.cloudpayments.publicId,
-    description: o.description,
-    amount: o.amount,
-    currency: 'KZT',
-    invoiceId: o.no,
-    accountId: o.accountId,
-    email: o.email,
-    skin: 'mini',
-  }, {
-    onSuccess: () => { P.order.status = 'pending'; P.step = 'status'; drawPay(); watchOrder(o.no); },
-    onFail: () => { P.step = 'status'; drawPay(); },
-  });
+  // Виджет CloudPayments: https://developers.cloudpayments.ru/#ustanovka-vidzheta
+  const widget = new window.cp.CloudPayments();
+  P.step = 'status'; P.order.status = 'pending';
+  // Наше модальное окно перекрыло бы виджет, поэтому прячем его на время оплаты.
+  $('payDlg').close();
+  try {
+    await widget.start({
+      publicTerminalId: cfg.cloudpayments.publicId,
+      paymentSchema: 'Single',
+      description: o.description,
+      amount: o.amount,
+      currency: 'KZT',
+      culture: 'ru-RU',
+      externalId: o.no,
+      userInfo: { accountId: o.accountId, email: o.email },
+    });
+  } catch { /* окно закрыто или оплата не прошла — статус всё равно сверим с сервером */ }
+  // Доступ открывает только сервер по уведомлению CloudPayments, поэтому спрашиваем статус у него.
+  drawPay();
+  $('payDlg').showModal();
+  watchOrder(o.no);
 }
 
 $('payBody').addEventListener('click', async (ev) => {
