@@ -1,4 +1,5 @@
 'use strict';
+// Запуск на своём компьютере или VPS. На Vercel вместо этого файла работает api/index.js.
 try { process.loadEnvFile(); } catch { /* .env не обязателен */ }
 const { open } = require('./server/db');
 const { createApp } = require('./server/app');

@@ -1,72 +1,43 @@
 'use strict';
-const path = require('node:path');
-const fs = require('node:fs');
-const { DatabaseSync } = require('node:sqlite');
+// Подключение к Postgres (Supabase). Строка подключения — в DATABASE_URL.
+// На Vercel используйте пулер Supabase в режиме transaction (порт 6543).
+const pg = require('pg');
 
-function open(file = process.env.DB_FILE || path.join(__dirname, '..', 'data', 'app.db')) {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      phone TEXT NOT NULL DEFAULT '',
-      pass_hash TEXT NOT NULL,
-      access_until INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS orders (
-      id INTEGER PRIMARY KEY,
-      no TEXT NOT NULL UNIQUE,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      plan TEXT NOT NULL,
-      amount INTEGER NOT NULL,
-      method TEXT NOT NULL,            -- card | kaspi
-      status TEXT NOT NULL,            -- new | pending | paid | rejected
-      provider_tx TEXT,
-      created_at INTEGER NOT NULL,
-      paid_at INTEGER
-    );
-    CREATE TABLE IF NOT EXISTS attempts (
-      id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      module INTEGER NOT NULL,
-      score INTEGER NOT NULL,
-      total INTEGER NOT NULL,
-      answers TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS notes (
-      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      text TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS questions (
-      id INTEGER PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      text TEXT NOT NULL,
-      answer TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL,
-      answered_at INTEGER
-    );
-    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS ai_usage (
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      day TEXT NOT NULL,
-      count INTEGER NOT NULL,
-      PRIMARY KEY (user_id, day)
-    );
-    CREATE INDEX IF NOT EXISTS attempts_user ON attempts(user_id, module);
-    CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id);
-  `);
+// bigint (id и время в миллисекундах) приходит из pg строкой — превращаем в число.
+pg.types.setTypeParser(20, Number);
+
+function open(connectionString = process.env.DATABASE_URL) {
+  if (!connectionString) throw new Error('Не задана переменная DATABASE_URL');
+  const local = /@(localhost|127\.0\.0\.1)[:/]/.test(connectionString) || connectionString.includes('host=/');
+  const pool = new pg.Pool({
+    connectionString,
+    max: Number(process.env.DB_POOL_MAX) || 3,
+    idleTimeoutMillis: 10_000,
+    ssl: local ? false : { rejectUnauthorized: false },
+  });
+  pool.on('error', (e) => console.error('Postgres pool error:', e.message));
+
+  const db = {
+    pool,
+    async all(sql, params = []) { return (await pool.query(sql, params)).rows; },
+    async get(sql, params = []) { return (await pool.query(sql, params)).rows[0]; },
+    async run(sql, params = []) { return pool.query(sql, params); },
+    // Выполняет fn(client) в транзакции.
+    async tx(fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const r = await fn(client);
+        await client.query('COMMIT');
+        return r;
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+  };
   return db;
 }
 

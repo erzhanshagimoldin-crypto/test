@@ -8,17 +8,35 @@ process.env.CLOUDPAYMENTS_PUBLIC_ID = 'pk_test';
 process.env.CLOUDPAYMENTS_API_SECRET = 'secret_test';
 delete process.env.ANTHROPIC_API_KEY;
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { open } = require('../server/db');
 const { createApp } = require('../server/app');
 const { MODULES } = require('../server/course');
 
-let server, base;
+// Тесты идут на отдельной пустой базе Postgres: TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres
+const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const TEST_DB = 'shezhire_test';
+let server, base, db;
 test.before(async () => {
-  server = createApp(open(':memory:')).listen(0);
+  if (!ADMIN_URL) throw new Error('Задайте TEST_DATABASE_URL — строку подключения к локальному Postgres для тестов');
+  const admin = open(ADMIN_URL);
+  await admin.run(`DROP DATABASE IF EXISTS ${TEST_DB}`);
+  await admin.run(`CREATE DATABASE ${TEST_DB}`);
+  await admin.pool.end();
+  const url = new URL(ADMIN_URL);
+  url.pathname = '/' + TEST_DB;
+  db = open(url.toString());
+  const dir = path.join(__dirname, '..', 'supabase', 'migrations');
+  for (const f of fs.readdirSync(dir).sort()) await db.run(fs.readFileSync(path.join(dir, f), 'utf8'));
+  server = createApp(db).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-test.after(() => server.close());
+test.after(async () => {
+  server?.close();
+  await db?.pool.end();
+});
 
 // Мини-клиент с cookie.
 function client() {

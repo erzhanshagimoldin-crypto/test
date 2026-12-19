@@ -29,48 +29,39 @@ function parseNotification(rawBody, contentType = '') {
 }
 
 function makePayments(db) {
-  const getOrder = db.prepare('SELECT * FROM orders WHERE no = ?');
-  const setStatus = db.prepare('UPDATE orders SET status = ?, provider_tx = COALESCE(?, provider_tx), paid_at = ? WHERE id = ?');
-  const getUser = db.prepare('SELECT access_until FROM users WHERE id = ?');
-  const setAccess = db.prepare('UPDATE users SET access_until = ? WHERE id = ?');
-
   // Отмечает заказ оплаченным и продлевает доступ. Повторный вызов ничего не меняет.
-  function markPaid(order, tx = null) {
-    if (order.status === 'paid') return false;
-    db.exec('BEGIN');
-    try {
+  async function markPaid(order, tx = null) {
+    return db.tx(async (c) => {
       const now = Date.now();
-      setStatus.run('paid', tx, now, order.id);
-      const cur = getUser.get(order.user_id).access_until;
-      setAccess.run(Math.max(cur, now) + ACCESS_DAYS * 864e5, order.user_id);
-      db.exec('COMMIT');
+      const upd = await c.query(
+        "UPDATE orders SET status = 'paid', provider_tx = COALESCE($1, provider_tx), paid_at = $2 WHERE id = $3 AND status <> 'paid'",
+        [tx, now, order.id]
+      );
+      if (!upd.rowCount) return false;
+      await c.query('UPDATE users SET access_until = GREATEST(access_until, $1) + $2 WHERE id = $3', [now, ACCESS_DAYS * 864e5, order.user_id]);
       return true;
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    });
   }
 
-  function reject(order) {
-    if (order.status === 'paid') return false;
-    setStatus.run('rejected', null, null, order.id);
-    return true;
+  async function reject(order) {
+    const r = await db.run("UPDATE orders SET status = 'rejected' WHERE id = $1 AND status <> 'paid'", [order.id]);
+    return r.rowCount > 0;
   }
 
   // Обработчик уведомлений CloudPayments: kind = check | pay | fail.
   // Коды ответа: 0 — принято, 10 — неизвестный заказ, 11 — чужой заказ, 12 — неверная сумма, 13 — нельзя принять.
-  function handleCloudPayments(kind, rawBody, headers) {
+  async function handleCloudPayments(kind, rawBody, headers) {
     const secret = process.env.CLOUDPAYMENTS_API_SECRET;
     if (!verifyCloudPaymentsHmac(rawBody, headers['content-hmac'], secret)) return { status: 401, body: { code: 13 } };
     const n = parseNotification(rawBody, headers['content-type']);
-    const order = getOrder.get(String(n.InvoiceId || ''));
+    const order = await db.get('SELECT * FROM orders WHERE no = $1', [String(n.InvoiceId || '')]);
     if (!order) return { status: 200, body: { code: 10 } };
     if (String(n.AccountId || '') !== String(order.user_id)) return { status: 200, body: { code: 11 } };
     if (Math.round(Number(n.Amount)) !== order.amount || (n.Currency && n.Currency !== 'KZT')) {
       return { status: 200, body: { code: 12 } };
     }
     if (kind === 'check') return { status: 200, body: { code: order.status === 'paid' || order.status === 'rejected' ? 13 : 0 } };
-    if (kind === 'pay') markPaid(order, String(n.TransactionId || ''));
+    if (kind === 'pay') await markPaid(order, String(n.TransactionId || ''));
     return { status: 200, body: { code: 0 } };
   }
 

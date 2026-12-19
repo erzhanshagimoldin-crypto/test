@@ -32,16 +32,10 @@ function adminEmails() {
 }
 
 function makeAuth(db) {
-  const insertSession = db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)');
-  const findSession = db.prepare(
-    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?'
-  );
-  const deleteSession = db.prepare('DELETE FROM sessions WHERE token = ?');
-
-  function startSession(res, userId) {
+  async function startSession(res, userId) {
     const token = crypto.randomBytes(32).toString('base64url');
     const expires = Date.now() + SESSION_DAYS * 864e5;
-    insertSession.run(token, userId, expires);
+    await db.run('INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)', [token, userId, expires]);
     res.cookie(COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
@@ -51,19 +45,25 @@ function makeAuth(db) {
     });
   }
 
-  function endSession(req, res) {
+  async function endSession(req, res) {
     const token = parseCookies(req.headers.cookie)[COOKIE];
-    if (token) deleteSession.run(token);
+    if (token) await db.run('DELETE FROM sessions WHERE token = $1', [token]);
     res.clearCookie(COOKIE, { path: '/' });
   }
 
   // Кладёт пользователя в req.user, если сессия действительна.
-  function loadUser(req, _res, next) {
-    const token = parseCookies(req.headers.cookie)[COOKIE];
-    const user = token ? findSession.get(token, Date.now()) : null;
-    if (user) user.isAdmin = adminEmails().includes(user.email.toLowerCase());
-    req.user = user || null;
-    next();
+  async function loadUser(req, _res, next) {
+    try {
+      const token = parseCookies(req.headers.cookie)[COOKIE];
+      const user = token
+        ? await db.get('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > $2', [token, Date.now()])
+        : null;
+      if (user) user.isAdmin = adminEmails().includes(user.email.toLowerCase());
+      req.user = user || null;
+      next();
+    } catch (e) {
+      next(e);
+    }
   }
 
   function requireUser(req, res, next) {

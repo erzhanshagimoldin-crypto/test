@@ -8,11 +8,11 @@
 - **ИИ-репетитор.** Чат в углу сайта на Claude API. Видит результаты ученика и подсказывает, что повторить.
 - **Кабинет преподавателя.** Заказы, успеваемость учеников, ответы на вопросы, номер Kaspi и цены.
 
-Стек: Node.js 22, Express, SQLite (встроенный `node:sqlite`), обычные HTML/CSS/JS без сборки.
+Стек: Node.js 22, Express, Postgres в [Supabase](https://supabase.com), хостинг на [Vercel](https://vercel.com), обычные HTML/CSS/JS без сборки.
 
 ## Запуск на своём компьютере
 
-Нужен Node.js 22.13 или новее.
+Нужен Node.js 22 и база Postgres: проект Supabase или локальный Postgres.
 
 ```bash
 npm install
@@ -22,7 +22,7 @@ npm install
 cp .env.example .env
 ```
 
-Откройте `.env` и впишите свой email в `ADMIN_EMAILS`, а для ИИ — ключ `ANTHROPIC_API_KEY`.
+Откройте `.env`: впишите строку подключения к базе в `DATABASE_URL`, свой email в `ADMIN_EMAILS`, а для ИИ — ключ `ANTHROPIC_API_KEY`. Таблицы создаются файлом `supabase/migrations/…_shezhire_initial_schema.sql` (в Supabase он уже применён).
 
 ```bash
 npm run dev
@@ -30,10 +30,10 @@ npm run dev
 
 Сайт откроется на http://localhost:3000. Зарегистрируйтесь с email из `ADMIN_EMAILS` — внизу страницы появится кабинет преподавателя. Укажите там номер Kaspi и цены.
 
-Тесты:
+Тесты создают отдельную базу `shezhire_test` в локальном Postgres:
 
 ```bash
-npm test
+TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
 ```
 
 ## Настройки (`.env`)
@@ -45,7 +45,7 @@ npm test
 | `AI_MODEL` | Модель Claude, по умолчанию `claude-opus-5-5` |
 | `AI_DAILY_LIMIT_FREE`, `AI_DAILY_LIMIT_PAID` | Лимит сообщений ИИ в день без тарифа и с тарифом |
 | `CLOUDPAYMENTS_PUBLIC_ID`, `CLOUDPAYMENTS_API_SECRET` | Ключи CloudPayments. Без них остаётся только оплата через Kaspi |
-| `DB_FILE` | Путь к файлу базы данных |
+| `DATABASE_URL` | Строка подключения к Postgres (Supabase, пулер в режиме Transaction, порт 6543) |
 | `TRUST_PROXY` | `1`, если сайт работает за Nginx или на хостинге с прокси |
 
 ## Подключение оплаты картой (CloudPayments)
@@ -66,34 +66,39 @@ npm test
 
 ## Размещение в интернете
 
-Подойдёт любой хостинг с Node.js и постоянным диском: VPS (ps.kz, Hoster.kz и др.), Render, Railway.
+**Vercel + Supabase (основной вариант).** Проект Vercel подключён к этому репозиторию: каждый push в `main` автоматически выкладывает сайт. Страница отдаётся из `public/`, а сервер работает как функция `api/index.js` (см. `vercel.json`). Переменные из таблицы выше задаются в Vercel: Project → Settings → Environment Variables. После изменения переменных сделайте Redeploy.
 
-**С Docker:**
+**Другой хостинг.** Подойдёт любой с Node.js: VPS (ps.kz, Hoster.kz и др.), Render, Railway.
+
+С Docker:
 
 ```bash
 docker build -t shezhire .
 ```
 
 ```bash
-docker run -d -p 3000:3000 --env-file .env -v shezhire-data:/data shezhire
+docker run -d -p 3000:3000 --env-file .env shezhire
 ```
 
-**Без Docker:** `npm ci --omit=dev`, затем `npm start` под менеджером процессов (pm2 или systemd), а перед ним Nginx с HTTPS (Let's Encrypt).
+Без Docker: `npm ci --omit=dev`, затем `npm start` под менеджером процессов (pm2 или systemd), а перед ним Nginx с HTTPS (Let's Encrypt).
 
-Обязательно:
-- HTTPS — без него браузер и CloudPayments не будут нормально работать с оплатой.
-- База в `DB_FILE` должна лежать на постоянном диске и регулярно копироваться (это один файл).
+Обязательно HTTPS: без него браузер и CloudPayments не будут нормально работать с оплатой. На Vercel он включён сам.
+
+Резервные копии базы делает Supabase (на бесплатном тарифе — ежедневно, хранятся недолго; см. Database → Backups).
 
 ## Как устроено
 
 ```
-server.js            запуск сервера
+server.js            запуск на своём компьютере или VPS
+api/index.js         точка входа на Vercel
+vercel.json          настройки Vercel
 server/app.js        все адреса API
 server/course.js     модули, вопросы, тарифы — правьте здесь содержание курса
 server/payments.js   CloudPayments и подтверждение оплат
 server/ai.js         ИИ-репетитор (Claude API, ответ потоком)
 server/auth.js       регистрация, вход, сессии
-server/db.js         таблицы SQLite
+server/db.js         подключение к Postgres
+supabase/migrations/ таблицы базы (SQL)
 public/              страница сайта: index.html, styles.css, app.js
 test/                автотесты API
 ```
@@ -101,3 +106,5 @@ test/                автотесты API
 Верные ответы на вопросы хранятся только на сервере: браузер получает правильный ответ и объяснение лишь после того, как ученик выбрал вариант. Баллы за попытку сервер пересчитывает сам.
 
 Чтобы добавить вопросы, допишите их в `server/course.js` в формате `['Вопрос', ['A', 'B', 'C', 'D'], индекс верного (с нуля), 'Объяснение']`.
+
+Таблицы базы закрыты Row Level Security без политик: публичный REST API Supabase их не отдаёт, а сервер подключается к Postgres напрямую.
