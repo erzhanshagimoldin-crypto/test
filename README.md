@@ -44,7 +44,7 @@ TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
 | `ANTHROPIC_API_KEY` | Ключ Claude API для ИИ-репетитора. Без него чат пишет, что ИИ не подключён |
 | `AI_MODEL` | Модель Claude, по умолчанию `claude-opus-5-5` |
 | `OPENROUTER_API_KEY` | Ключ OpenRouter. Если задан, ИИ работает через OpenRouter вместо Claude API |
-| `OPENROUTER_MODEL` | Модель в OpenRouter, по умолчанию `anthropic/claude-opus-5.5` (идентификатор со страницы openrouter.ai/models) |
+| `OPENROUTER_MODEL` | Модели OpenRouter через запятую (до трёх, первая основная). Если не задано, сайт сам берёт бесплатные модели `:free` из списка OpenRouter и обновляет выбор раз в час |
 | `AI_DAILY_LIMIT_FREE`, `AI_DAILY_LIMIT_PAID` | Лимит сообщений ИИ в день без тарифа и с тарифом |
 | `CLOUDPAYMENTS_PUBLIC_ID`, `CLOUDPAYMENTS_API_SECRET` | Ключи CloudPayments. Без них остаётся только оплата через Kaspi |
 | `DATABASE_URL` | Строка подключения к Postgres (Supabase, пулер в режиме Transaction, порт 6543) |

@@ -5,8 +5,35 @@ const Anthropic = require('@anthropic-ai/sdk');
 
 const useOpenRouter = () => Boolean(process.env.OPENROUTER_API_KEY);
 const MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'anthropic/claude-opus-5.5';
-const OPENROUTER_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1') + '/chat/completions';
+const OPENROUTER_BASE = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1';
+const OPENROUTER_URL = OPENROUTER_BASE + '/chat/completions';
+
+// Модели OpenRouter. OPENROUTER_MODEL — одна модель или несколько через запятую (первая основная,
+// остальные запасные). Если не задано, берём бесплатные модели (id с «:free») из списка OpenRouter.
+// Список бесплатных моделей меняется, поэтому он загружается с OpenRouter и хранится час.
+const FREE_PREFERENCE = ['deepseek', 'qwen', 'llama-3.3-70b', 'llama-4', 'gemini', 'gpt-oss', 'mistral', 'gemma', 'glm', 'kimi'];
+let freeCache = { at: 0, ids: [] };
+async function openRouterModels() {
+  const set = (process.env.OPENROUTER_MODEL || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (set.length) return set.slice(0, 3);
+  if (Date.now() - freeCache.at < 3600e3 && freeCache.ids.length) return freeCache.ids;
+  const r = await fetch(OPENROUTER_BASE + '/models');
+  if (!r.ok) throw new Error(`OpenRouter models: ${r.status}`);
+  const { data } = await r.json();
+  const free = (data || []).filter(
+    (m) => m.id.endsWith(':free') && Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0 && (m.context_length || 0) >= 16000
+  );
+  const rank = (id) => {
+    const i = FREE_PREFERENCE.findIndex((k) => id.includes(k));
+    return i < 0 ? FREE_PREFERENCE.length : i;
+  };
+  free.sort((a, b) => rank(a.id) - rank(b.id) || (b.context_length || 0) - (a.context_length || 0));
+  const ids = free.slice(0, 3).map((m) => m.id);
+  if (!ids.length) throw new Error('OpenRouter: бесплатных моделей не найдено');
+  freeCache = { at: Date.now(), ids };
+  console.log('OpenRouter free models:', ids.join(', '));
+  return ids;
+}
 const SYSTEM = `Ты — ИИ-репетитор онлайн-курса «Шежіре» по истории Казахстана для подготовки к ЕНТ.
 Отвечай на языке ученика (русский или казахский), понятно и коротко: 3–8 предложений или короткий список, с точными датами и именами.
 Опирайся на школьную программу и формат ЕНТ (вопросы с четырьмя вариантами ответа).
@@ -95,6 +122,7 @@ async function streamReply(res, { progressText, history, mode }) {
 // OpenRouter: OpenAI-совместимый API, поток приходит строками «data: {...}».
 async function openRouterReply(res, send, messages, controller) {
   try {
+    const models = await openRouterModels();
     const r = await fetch(OPENROUTER_URL, {
       method: 'POST',
       signal: controller.signal,
@@ -105,7 +133,8 @@ async function openRouterReply(res, send, messages, controller) {
         ...(process.env.SITE_URL ? { 'HTTP-Referer': process.env.SITE_URL } : {}),
       },
       body: JSON.stringify({
-        model: OPENROUTER_MODEL,
+        // Несколько моделей: если первая недоступна или перегружена, OpenRouter отвечает следующей.
+        ...(models.length > 1 ? { models } : { model: models[0] }),
         max_tokens: 4000,
         stream: true,
         messages: [{ role: 'system', content: SYSTEM }, ...messages],
@@ -117,8 +146,11 @@ async function openRouterReply(res, send, messages, controller) {
       let msg = 'Не удалось получить ответ. Попробуйте ещё раз.';
       if (r.status === 401) msg = 'ИИ не настроен: проверьте OPENROUTER_API_KEY на сервере.';
       else if (r.status === 402) msg = 'На счёте OpenRouter закончились средства.';
-      else if (r.status === 429) msg = 'ИИ сейчас перегружен, попробуйте через минуту.';
-      else if (r.status === 400 || r.status === 404) msg = 'ИИ не настроен: проверьте OPENROUTER_MODEL на сервере.';
+      else if (r.status === 429) msg = 'Лимит бесплатного ИИ исчерпан, попробуйте позже.';
+      else if (r.status === 400 || r.status === 404) {
+        freeCache = { at: 0, ids: [] }; // список бесплатных моделей мог устареть — обновим при следующем запросе
+        msg = 'ИИ временно недоступен, попробуйте ещё раз.';
+      }
       send('error', msg);
       return;
     }
