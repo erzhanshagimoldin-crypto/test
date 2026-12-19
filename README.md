@@ -43,6 +43,8 @@ TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
 | `ADMIN_EMAILS` | Email преподавателей через запятую |
 | `ANTHROPIC_API_KEY` | Ключ Claude API для ИИ-репетитора. Без него чат пишет, что ИИ не подключён |
 | `AI_MODEL` | Модель Claude, по умолчанию `claude-opus-5-5` |
+| `OPENROUTER_API_KEY` | Ключ OpenRouter. Если задан, ИИ работает через OpenRouter вместо Claude API |
+| `OPENROUTER_MODEL` | Модель в OpenRouter, по умолчанию `anthropic/claude-opus-5.5` (идентификатор со страницы openrouter.ai/models) |
 | `AI_DAILY_LIMIT_FREE`, `AI_DAILY_LIMIT_PAID` | Лимит сообщений ИИ в день без тарифа и с тарифом |
 | `CLOUDPAYMENTS_PUBLIC_ID`, `CLOUDPAYMENTS_API_SECRET` | Ключи CloudPayments. Без них остаётся только оплата через Kaspi |
 | `DATABASE_URL` | Строка подключения к Postgres (Supabase, пулер в режиме Transaction, порт 6543) |
@@ -95,7 +97,7 @@ vercel.json          настройки Vercel
 server/app.js        все адреса API
 server/course.js     модули, вопросы, тарифы — правьте здесь содержание курса
 server/payments.js   CloudPayments и подтверждение оплат
-server/ai.js         ИИ-репетитор (Claude API, ответ потоком)
+server/ai.js         ИИ-репетитор (Claude API или OpenRouter, ответ потоком)
 server/auth.js       регистрация, вход, сессии
 server/db.js         подключение к Postgres
 supabase/migrations/ таблицы базы (SQL)

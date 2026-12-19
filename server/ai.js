@@ -1,8 +1,12 @@
 'use strict';
-// ИИ-репетитор на Claude API. Ответ передаётся в браузер потоком (Server-Sent Events).
+// ИИ-репетитор. Работает через OpenRouter (если задан OPENROUTER_API_KEY) или напрямую через Claude API.
+// Ответ передаётся в браузер потоком (Server-Sent Events).
 const Anthropic = require('@anthropic-ai/sdk');
 
+const useOpenRouter = () => Boolean(process.env.OPENROUTER_API_KEY);
 const MODEL = process.env.AI_MODEL || 'claude-opus-5-5';
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'anthropic/claude-opus-5.5';
+const OPENROUTER_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1') + '/chat/completions';
 const SYSTEM = `Ты — ИИ-репетитор онлайн-курса «Шежіре» по истории Казахстана для подготовки к ЕНТ.
 Отвечай на языке ученика (русский или казахский), понятно и коротко: 3–8 предложений или короткий список, с точными датами и именами.
 Опирайся на школьную программу и формат ЕНТ (вопросы с четырьмя вариантами ответа).
@@ -22,7 +26,7 @@ function getClient() {
 }
 
 function aiEnabled() {
-  return Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+  return Boolean(process.env.OPENROUTER_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 }
 
 // history: [{role:'user'|'assistant', content:string}], последний — от ученика.
@@ -54,6 +58,8 @@ async function streamReply(res, { progressText, history, mode }) {
   const controller = new AbortController();
   res.on('close', () => controller.abort());
 
+  if (useOpenRouter()) return openRouterReply(res, send, messages, controller);
+
   try {
     const stream = getClient().beta.messages.stream(
       {
@@ -81,6 +87,70 @@ async function streamReply(res, { progressText, history, mode }) {
     else if (err instanceof Anthropic.AuthenticationError) msg = 'ИИ не настроен: проверьте ANTHROPIC_API_KEY на сервере.';
     console.error('AI error:', err instanceof Anthropic.APIError ? `${err.status} ${err.message}` : err);
     send('error', msg);
+  } finally {
+    res.end();
+  }
+}
+
+// OpenRouter: OpenAI-совместимый API, поток приходит строками «data: {...}».
+async function openRouterReply(res, send, messages, controller) {
+  try {
+    const r = await fetch(OPENROUTER_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'Content-Type': 'application/json',
+        'X-Title': 'Shezhire ENT',
+        ...(process.env.SITE_URL ? { 'HTTP-Referer': process.env.SITE_URL } : {}),
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_MODEL,
+        max_tokens: 4000,
+        stream: true,
+        messages: [{ role: 'system', content: SYSTEM }, ...messages],
+      }),
+    });
+    if (!r.ok) {
+      const body = await r.text().catch(() => '');
+      console.error('OpenRouter error:', r.status, body.slice(0, 500));
+      let msg = 'Не удалось получить ответ. Попробуйте ещё раз.';
+      if (r.status === 401) msg = 'ИИ не настроен: проверьте OPENROUTER_API_KEY на сервере.';
+      else if (r.status === 402) msg = 'На счёте OpenRouter закончились средства.';
+      else if (r.status === 429) msg = 'ИИ сейчас перегружен, попробуйте через минуту.';
+      else if (r.status === 400 || r.status === 404) msg = 'ИИ не настроен: проверьте OPENROUTER_MODEL на сервере.';
+      send('error', msg);
+      return;
+    }
+    const decoder = new TextDecoder();
+    let buf = '';
+    let done = false;
+    for await (const chunk of r.body) {
+      buf += decoder.decode(chunk, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith('data:')) continue; // комментарии «: OPENROUTER PROCESSING» пропускаем
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') { done = true; break; }
+        let j;
+        try { j = JSON.parse(data); } catch { continue; }
+        if (j.error) {
+          console.error('OpenRouter stream error:', j.error);
+          send('error', 'Не удалось получить ответ. Попробуйте ещё раз.');
+          return;
+        }
+        const text = j.choices?.[0]?.delta?.content;
+        if (text) send('text', text);
+      }
+      if (done) break;
+    }
+    send('done', {});
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    console.error('OpenRouter error:', err);
+    send('error', 'Не удалось получить ответ. Попробуйте ещё раз.');
   } finally {
     res.end();
   }
