@@ -474,7 +474,7 @@ $('cfgForm').addEventListener('submit', async (e) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-t],[data-p],[data-login],#logoutBtn');
   if (!b) return;
-  if (b.id === 'logoutBtn') { await api('/api/auth/logout', { body: {} }); $('aiClr').click(); togglePanel(false); return refresh(); }
+  if (b.id === 'logoutBtn') { await api('/api/auth/logout', { body: {} }); clearInterval(poll); P = null; $('aiClr').click(); togglePanel(false); return refresh(); }
   if (b.dataset.login != null) return openAuth();
   if (b.dataset.t != null) return openTest(+b.dataset.t);
   if (b.dataset.p != null) return openPay(b.dataset.p);
